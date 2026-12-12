@@ -39,9 +39,14 @@ jobs:
           xcodebuild -version
           sw_vers; uname -m
 
+      - name: Set up Go 1.25.5
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.5'
+
       - name: Install build tools
         run: |
-          for pkg in ninja llvm lld libarchive pkg-config meson go; do
+          for pkg in ninja llvm lld libarchive pkg-config meson; do
             brew list "$pkg" >/dev/null 2>&1 || brew install "$pkg"
           done
           go version; meson --version; ninja --version
