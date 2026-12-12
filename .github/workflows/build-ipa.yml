@@ -17,7 +17,7 @@ env:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 180
     steps:
       - name: Checkout patch repo
@@ -31,10 +31,10 @@ jobs:
           path: upstream
           submodules: recursive
 
-      - name: Select newest Xcode 26
+      - name: Select newest Xcode 27
         run: |
           ls /Applications | grep -i xcode || true
-          XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          XCODE=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)
           if [ -n "$XCODE" ]; then sudo xcode-select -s "$XCODE/Contents/Developer"; fi
           xcodebuild -version
           sw_vers; uname -m
@@ -126,7 +126,7 @@ jobs:
             -configuration Release -destination 'generic/platform=iOS' \
             -derivedDataPath "$GITHUB_WORKSPACE/DerivedData" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            build
+            build 2>&1 | tee "$GITHUB_WORKSPACE/logs/build_app.log"
 
       - name: Package IPA
         run: |
@@ -159,3 +159,11 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --title "Minis+ 1.16.1 (unsigned IPA, build ${{ github.run_number }})" \
             --notes "Unofficial personal build of OpenMinis ${UPSTREAM_SHA} with Codex client version bumped to 0.177.3 (GPT-6.2/6.3 via ChatGPT subscription), bundle id com.pilipala9919.openminis so it coexists with the App Store original. Unsigned: sign with SideStore/AltStore before installing. Claude OAuth identifier left empty (Claude subscription sign-in unavailable; API keys work)."
+
+      - name: Upload build logs on failure (final)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs-final
+          path: logs/
+          retention-days: 14
