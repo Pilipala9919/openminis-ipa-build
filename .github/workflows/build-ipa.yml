@@ -1,0 +1,123 @@
+name: Build Minis+ IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-ipa
+  cancel-in-progress: true
+
+env:
+  UPSTREAM_SHA: 91901db77349579890c2449d607a19e93caf5274
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 180
+    steps:
+      - name: Checkout patch repo
+        uses: actions/checkout@v4
+
+      - name: Checkout OpenMinis upstream (pinned, with submodules)
+        uses: actions/checkout@v4
+        with:
+          repository: OpenMinis/OpenMinis
+          ref: ${{ env.UPSTREAM_SHA }}
+          path: upstream
+          submodules: recursive
+
+      - name: Select newest Xcode 26
+        run: |
+          ls /Applications | grep -i xcode || true
+          XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$XCODE" ]; then sudo xcode-select -s "$XCODE/Contents/Developer"; fi
+          xcodebuild -version
+          sw_vers; uname -m
+
+      - name: Install build tools
+        run: |
+          for pkg in ninja llvm libarchive pkg-config meson go; do
+            brew list "$pkg" >/dev/null 2>&1 || brew install "$pkg"
+          done
+          go version; meson --version; ninja --version
+          xcodebuild -downloadComponent MetalToolchain || true
+          xcrun -sdk iphoneos metal --version || echo "metal toolchain unavailable (ffmpeg deinterlace filter will be dropped)"
+
+      - name: Apply Minis+ patch
+        run: python3 patch.py upstream
+
+      - name: Copy build-time customization templates (empty values)
+        working-directory: upstream
+        run: |
+          cp src/ios/Configs/ProviderCustomization.xcconfig.example \
+             src/ios/Configs/ProviderCustomization.xcconfig
+
+      - name: Cache native dependencies
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            upstream/deps/lame-build
+            upstream/deps/frameworks
+            upstream/deps/libs
+            upstream/deps/include
+            upstream/deps/resources
+          key: native-deps-${{ env.UPSTREAM_SHA }}-v1
+
+      - name: Build native dependencies
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        working-directory: upstream
+        run: |
+          set -euxo pipefail
+          ./deps/build_lame.sh
+          ./deps/build_ffmpeg.sh
+          ./deps/build_ish.sh
+          ./deps/prepare_alpine_rootfs.sh
+          ./deps/build_rclone_ios.sh
+
+      - name: Build app (unsigned, Release)
+        working-directory: upstream
+        run: |
+          set -euxo pipefail
+          xcodebuild -project src/ios/Minis.xcodeproj -scheme Minis \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath "$GITHUB_WORKSPACE/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Package IPA
+        run: |
+          set -euxo pipefail
+          APP=$(find DerivedData/Build/Products -maxdepth 2 -name 'Minis.app' | head -1)
+          test -n "$APP"
+          echo "App: $APP"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$APP/Info.plist" || true
+          ls "$APP/PlugIns" || true
+          mkdir -p Payload dist
+          cp -R "$APP" Payload/
+          ditto -c -k --sequesterRsrc --keepParent Payload dist/MinisPlus-1.16.1-unsigned.ipa
+          ls -lh dist/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MinisPlus-unsigned-ipa
+          path: dist/MinisPlus-1.16.1-unsigned.ipa
+          retention-days: 30
+
+      - name: Publish GitHub Release with IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="minis-plus-1.16.1-build${{ github.run_number }}"
+          gh release create "$TAG" dist/MinisPlus-1.16.1-unsigned.ipa \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Minis+ 1.16.1 (unsigned IPA, build ${{ github.run_number }})" \
+            --notes "Unofficial personal build of OpenMinis ${UPSTREAM_SHA} with Codex client version bumped to 0.177.3 (GPT-6.2/6.3 via ChatGPT subscription), bundle id com.pilipala9919.openminis so it coexists with the App Store original. Unsigned: sign with SideStore/AltStore before installing. Claude OAuth identifier left empty (Claude subscription sign-in unavailable; API keys work)."
