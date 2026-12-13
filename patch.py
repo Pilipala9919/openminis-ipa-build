@@ -171,4 +171,24 @@ sub("src/ios/MinisApp.swift",
     '        let container = fm.containerURL(forSecurityApplicationGroupIdentifier: "group.com.pilipala9919.openminis")!',
     '        guard let container = fm.containerURL(forSecurityApplicationGroupIdentifier: "group.com.pilipala9919.openminis") else { return }')
 
+# --- 6. Hard-disable iCloud sync (no CloudKit entitlement when sideloaded) ---
+# Sideload profiles grant no iCloud container; enabling sync touches
+# CKContainer and crashes, and the persisted toggle then crash-loops every
+# launch. Make both engines refuse to start regardless of the toggle.
+sub("src/ios/Agent/Sync/CloudSyncEngine.swift",
+    """    func start() async {
+        guard isEnabled else {""",
+    """    func start() async {
+        // [Minis+] iCloud sync hard-disabled in sideload builds.
+        syncStatus = .disabled
+        return
+        guard isEnabled else {""")
+sub("src/ios/Agent/Sync/V2/SyncV2Bootstrap.swift",
+    """    static var isEnabled: Bool {
+        let key = "cloudSync.v2.enabled\"""",
+    """    static var isEnabled: Bool {
+        // [Minis+] iCloud sync hard-disabled in sideload builds.
+        return false
+        let key = "cloudSync.v2.enabled\"""")
+
 print("ALL PATCHES OK")
