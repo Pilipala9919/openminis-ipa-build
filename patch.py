@@ -148,4 +148,27 @@ if "CFBundleDisplayName" not in text:
     info.write_text(text)
     print("patched src/ios/Info.plist: CFBundleDisplayName=Minis+")
 
+# --- 5. App Group fallback for signers without App Groups --------------------
+# 全能签-style bought-certificate profiles usually grant no App Group, so
+# containerURL(forSecurityApplicationGroupIdentifier:) returns nil and the
+# app force-unwraps it at launch (minisAppGroupRoot / migration) -> instant
+# crash. Fall back to a sandbox directory (same idea as the macOS branch)
+# so the main app launches; extensions simply won't share data.
+sub("src/ios/Shared/Platform/AppDirectories.swift",
+    """        #if os(iOS)
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)""",
+    """        #if os(iOS)
+        if let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID) {
+            return container
+        }
+        // [Minis+] Signer profile grants no App Group: fall back to the
+        // app sandbox instead of crashing on a nil container.
+        let fallback = URL(fileURLWithPath: MinisHomeDirectory(), isDirectory: true)
+            .appendingPathComponent("Library/AppGroupFallback", isDirectory: true)
+        try? FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: true)
+        return fallback""")
+sub("src/ios/MinisApp.swift",
+    '        let container = fm.containerURL(forSecurityApplicationGroupIdentifier: "group.com.pilipala9919.openminis")!',
+    '        guard let container = fm.containerURL(forSecurityApplicationGroupIdentifier: "group.com.pilipala9919.openminis") else { return }')
+
 print("ALL PATCHES OK")
